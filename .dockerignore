@@ -1,0 +1,16 @@
+.ven/
+.venv/
+__pycache__/
+.mypy_cache/
+.vscode/
+.git/
+.env
+.env.*
+*.pyc
+*.pyo
+*.pem
+*.key
+*.pfx
+*.p12
+secrets/
+credentials/
