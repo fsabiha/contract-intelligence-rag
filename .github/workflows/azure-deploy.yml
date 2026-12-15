@@ -1,0 +1,153 @@
+
+name: Brewery RAG - Azure Deployment
+
+on:
+  push:
+    branches:
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+
+    env:
+      ACR_NAME: ${{ vars.ACR_NAME }}
+      RESOURCE_GROUP: ${{ vars.RESOURCE_GROUP }}
+      APP_NAME: ${{ vars.CONTAINER_APP_NAME }}
+      APP_ENV: ${{ vars.CONTAINER_APP_ENV }}
+      LOCATION: ${{ vars.AZURE_LOCATION }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Azure login using OIDC
+        uses: azure/login@v3
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Login to ACR
+        id: acr
+        run: |
+          TOKEN=$(az acr login --name "$ACR_NAME" --expose-token --query accessToken -o tsv)
+          echo "::add-mask::$TOKEN"
+          echo "token=$TOKEN" >> "$GITHUB_OUTPUT"
+
+      - name: Docker login
+        uses: docker/login-action@v4
+        with:
+          registry: ${{ vars.ACR_NAME }}.azurecr.io
+          username: 00000000-0000-0000-0000-000000000000
+          password: ${{ steps.acr.outputs.token }}
+
+      - name: Build and push Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: |
+            ${{ vars.ACR_NAME }}.azurecr.io/brewery-contract-rag:${{ github.sha }}
+            ${{ vars.ACR_NAME }}.azurecr.io/brewery-contract-rag:latest
+
+      - name: Install Container Apps CLI extension
+        run: az extension add --name containerapp --upgrade
+
+      - name: Create Container Apps environment if missing
+        run: |
+          if ! az containerapp env show \
+            --name "$APP_ENV" \
+            --resource-group "$RESOURCE_GROUP" >/dev/null 2>&1; then
+            az containerapp env create \
+              --name "$APP_ENV" \
+              --resource-group "$RESOURCE_GROUP" \
+              --location "$LOCATION" \
+              --environment-mode ConsumptionOnly \
+              --logs-destination none
+          fi
+
+      - name: Create Container App if missing
+        run: |
+          if ! az containerapp show \
+            --name "$APP_NAME" \
+            --resource-group "$RESOURCE_GROUP" >/dev/null 2>&1; then
+            az containerapp create \
+              --name "$APP_NAME" \
+              --resource-group "$RESOURCE_GROUP" \
+              --environment "$APP_ENV" \
+              --image mcr.microsoft.com/k8se/quickstart:latest \
+              --target-port 8080 \
+              --ingress external \
+              --system-assigned \
+              --min-replicas 0 \
+              --max-replicas 1
+          fi
+
+      - name: Check Container App registry permission
+        id: pullcheck
+        run: |
+          PRINCIPAL_ID=$(az containerapp show \
+            --name "$APP_NAME" \
+            --resource-group "$RESOURCE_GROUP" \
+            --query identity.principalId -o tsv)
+
+          ACR_SCOPE=$(az acr show \
+            --name "$ACR_NAME" \
+            --resource-group "$RESOURCE_GROUP" \
+            --query id -o tsv)
+
+          COUNT=$(az role assignment list \
+            --scope "$ACR_SCOPE" \
+            --query "[?principalId=='$PRINCIPAL_ID' && roleDefinitionName=='AcrPull'] | length(@)" \
+            -o tsv)
+
+          echo "principal=$PRINCIPAL_ID" >> "$GITHUB_OUTPUT"
+
+          if [ "$COUNT" = "0" ]; then
+            echo "AcrPull permission is not assigned yet."
+            echo "Container App managed identity: $PRINCIPAL_ID"
+            echo "Assign AcrPull, then run this workflow again."
+            exit 0
+          fi
+
+      - name: Configure ACR and deploy application
+        if: steps.pullcheck.outputs.principal != ''
+        env:
+          AZURE_OPENAI_API_KEY: ${{ secrets.AZURE_OPENAI_API_KEY }}
+          AZURE_OPENAI_ENDPOINT: ${{ vars.AZURE_OPENAI_ENDPOINT }}
+          AZURE_OPENAI_DEPLOYMENT: ${{ vars.AZURE_OPENAI_DEPLOYMENT }}
+        run: |
+          if [ -z "$AZURE_OPENAI_API_KEY" ] || \
+             [ -z "$AZURE_OPENAI_ENDPOINT" ] || \
+             [ -z "$AZURE_OPENAI_DEPLOYMENT" ]; then
+            echo "Azure OpenAI configuration is missing."
+            exit 1
+          fi
+
+          az containerapp registry set \
+            --name "$APP_NAME" \
+            --resource-group "$RESOURCE_GROUP" \
+            --server "$ACR_NAME.azurecr.io" \
+            --identity system
+
+          az containerapp secret set \
+            --name "$APP_NAME" \
+            --resource-group "$RESOURCE_GROUP" \
+            --secrets azure-openai-key="$AZURE_OPENAI_API_KEY"
+
+          az containerapp update \
+            --name "$APP_NAME" \
+            --resource-group "$RESOURCE_GROUP" \
+            --image "$ACR_NAME.azurecr.io/brewery-contract-rag:${{ github.sha }}" \
+            --min-replicas 0 \
+            --max-replicas 1 \
+            --set-env-vars \
+              AZURE_OPENAI_ENDPOINT="$AZURE_OPENAI_ENDPOINT" \
+              AZURE_OPENAI_DEPLOYMENT="$AZURE_OPENAI_DEPLOYMENT" \
+              AZURE_OPENAI_API_KEY=secretref:azure-openai-key
