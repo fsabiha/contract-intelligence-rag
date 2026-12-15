@@ -130,12 +130,6 @@ jobs:
             exit 1
           fi
 
-          az containerapp registry set \
-            --name "$APP_NAME" \
-            --resource-group "$RESOURCE_GROUP" \
-            --server "$ACR_NAME.azurecr.io" \
-            --identity system
-
           az containerapp secret set \
             --name "$APP_NAME" \
             --resource-group "$RESOURCE_GROUP" \
