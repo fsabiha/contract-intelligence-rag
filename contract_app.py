@@ -1,6 +1,7 @@
 
 import pandas as pd
 from answer_generation import generate_answer
+from input_guard import validate_input
 
 CSV_PATH = "reconciled_contracts.csv"
 
@@ -43,8 +44,14 @@ def display_results(df, title):
 
         print("\nContract ID:", row.get("contract_id"))
         print("Vendor:", row.get("vendor_name"))
-        print("Expiration:", row["expiration_date"].date()
-              if pd.notna(row["expiration_date"]) else "Not available")
+
+        print(
+            "Expiration:",
+            row["expiration_date"].date()
+            if pd.notna(row["expiration_date"])
+            else "Not available"
+        )
+
         print("Notice Period:", row.get("notice_period_days"), "days")
         print("Auto Renewal:", row.get("auto_renew_verified"))
 
@@ -84,9 +91,15 @@ def handle_structured_query(question, df):
     # Contracts requiring exactly 90 days' notice
     if "90 days" in q or "90-day" in q:
 
-        result = df[df["notice_period_days"] == 90].copy()
+        result = df[
+            df["notice_period_days"] == 90
+        ].copy()
 
-        display_results(result, "CONTRACTS REQUIRING 90 DAYS NOTICE")
+        display_results(
+            result,
+            "CONTRACTS REQUIRING 90 DAYS NOTICE"
+        )
+
         return True
 
     # Contracts expiring in 2027
@@ -96,7 +109,11 @@ def handle_structured_query(question, df):
             df["expiration_date"].dt.year == 2027
         ].copy()
 
-        display_results(result, "CONTRACTS EXPIRING IN 2027")
+        display_results(
+            result,
+            "CONTRACTS EXPIRING IN 2027"
+        )
+
         return True
 
     return False
@@ -118,12 +135,17 @@ def main():
 
         question = input("\nEnter your question: ").strip()
 
+        # Exit application
         if question.lower() in ["exit", "quit"]:
             print("\nClosing Contract Intelligence Application.")
             break
 
-        if not question:
-            print("Please enter a question.")
+        # INPUT GATE: Validate user question
+        try:
+            question = validate_input(question)
+
+        except ValueError as e:
+            print("\nInput rejected:", str(e))
             continue
 
         try:
@@ -135,6 +157,7 @@ def main():
             if not handled:
 
                 print("\nSearching contract documents...")
+
                 answer = generate_answer(question)
 
                 print("\nGENERATED ANSWER")
